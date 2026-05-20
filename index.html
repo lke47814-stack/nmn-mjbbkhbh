@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Archive.org PDF/TXT Downloader</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #111; }
+    body { max-width: 820px; margin: 36px auto; padding: 0 16px; line-height: 1.5; }
+    h1 { margin-bottom: 6px; }
+    input, select, button { width: 100%; box-sizing: border-box; padding: 12px; margin: 8px 0; font-size: 16px; border: 1px solid #bbb; border-radius: 8px; }
+    button { font-weight: 700; cursor: pointer; background: #111; color: white; border-color: #111; }
+    button.secondary { background: white; color: #111; }
+    .box { border: 1px solid #ddd; background: #fafafa; border-radius: 12px; padding: 16px; margin-top: 16px; word-break: break-word; }
+    .bad { color: #9b0016; }
+    .good { color: #075f2b; }
+    .muted { color: #555; }
+    code { background: #eee; padding: 2px 5px; border-radius: 4px; }
+    .row { display: grid; grid-template-columns: 1fr 180px; gap: 10px; }
+    @media (max-width: 650px) { .row { grid-template-columns: 1fr; } }
+    a.buttonlink { display: inline-block; margin-top: 10px; padding: 10px 14px; border: 1px solid #111; border-radius: 8px; color: #111; background: white; font-weight: 700; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <h1>Archive.org PDF/TXT Downloader</h1>
+  <p class="muted">Works with Archive.org direct file links and Archive.org details pages. Forced download requires the Worker URL below.</p>
+
+  <label for="sourceUrl"><strong>Archive.org URL</strong></label>
+  <input id="sourceUrl" placeholder="https://archive.org/details/doctorisecstatic25deni or direct PDF URL" />
+
+  <div class="row">
+    <div>
+      <label for="workerUrl"><strong>Worker URL</strong> <span class="muted">optional but required for forced download</span></label>
+      <input id="workerUrl" placeholder="https://your-worker.your-subdomain.workers.dev" />
+    </div>
+    <div>
+      <label for="format"><strong>Format</strong></label>
+      <select id="format">
+        <option value="pdf">PDF</option>
+        <option value="txt">TXT</option>
+      </select>
+    </div>
+  </div>
+
+  <button id="downloadBtn">Download</button>
+  <button class="secondary" id="saveWorkerBtn">Save Worker URL</button>
+
+  <div id="result" class="box">Paste a link, choose the format, then click Download.</div>
+
+<script>
+(function () {
+  const sourceUrl = document.getElementById('sourceUrl');
+  const workerUrl = document.getElementById('workerUrl');
+  const format = document.getElementById('format');
+  const result = document.getElementById('result');
+  const saved = localStorage.getItem('archiveDownloaderWorkerUrl') || '';
+  workerUrl.value = saved;
+
+  function html(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function show(msg, cls='') { result.className = 'box ' + cls; result.innerHTML = msg; }
+  function normalizeWorker(u) { return u.trim().replace(/\/+$/, ''); }
+  function getArchiveIdentifier(u) {
+    const url = new URL(u);
+    const parts = url.pathname.split('/').filter(Boolean);
+    const detailsIndex = parts.indexOf('details');
+    if (detailsIndex !== -1 && parts[detailsIndex + 1]) return parts[detailsIndex + 1];
+    const downloadIndex = parts.indexOf('download');
+    if (downloadIndex !== -1 && parts[downloadIndex + 1]) return parts[downloadIndex + 1];
+    return '';
+  }
+  function isArchive(u) { return new URL(u).hostname.toLowerCase().includes('archive.org'); }
+
+  document.getElementById('saveWorkerBtn').addEventListener('click', () => {
+    localStorage.setItem('archiveDownloaderWorkerUrl', normalizeWorker(workerUrl.value));
+    show('Worker URL saved in this browser.', 'good');
+  });
+
+  document.getElementById('downloadBtn').addEventListener('click', async () => {
+    const input = sourceUrl.value.trim();
+    const fmt = format.value;
+    let parsed;
+    try { parsed = new URL(input); } catch { show('Invalid URL.', 'bad'); return; }
+    if (!isArchive(input)) { show('Only Archive.org URLs are supported.', 'bad'); return; }
+
+    const w = normalizeWorker(workerUrl.value);
+    if (w) {
+      localStorage.setItem('archiveDownloaderWorkerUrl', w);
+      const downloadUrl = `${w}/download?url=${encodeURIComponent(input)}&format=${encodeURIComponent(fmt)}`;
+      show(`Starting forced download through Worker...<br><a class="buttonlink" href="${html(downloadUrl)}">Manual download link</a>`, 'good');
+      window.location.href = downloadUrl;
+      return;
+    }
+
+    // Static fallback: discover the best direct URL client-side. This cannot force Content-Disposition.
+    show('No Worker URL set. Using static fallback; this may open the file instead of forcing download.', '');
+    try {
+      let finalUrl = input;
+      const lowerPath = parsed.pathname.toLowerCase();
+      const isDirect = lowerPath.includes('/download/') && lowerPath.endsWith('.' + fmt);
+      if (!isDirect) {
+        const id = getArchiveIdentifier(input);
+        if (!id) throw new Error('Could not detect Archive.org identifier.');
+        const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(id)}`);
+        if (!metaRes.ok) throw new Error('Could not read Archive.org metadata. Use Worker mode if CORS blocks this.');
+        const meta = await metaRes.json();
+        const files = Array.isArray(meta.files) ? meta.files : [];
+        let file = null;
+        if (fmt === 'pdf') {
+          file = files.find(f => /_text\.pdf$/i.test(f.name)) || files.find(f => /\.pdf$/i.test(f.name) && /text pdf/i.test(f.format || '')) || files.find(f => /\.pdf$/i.test(f.name));
+        } else {
+          file = files.find(f => /_djvu\.txt$/i.test(f.name)) || files.find(f => /\.txt$/i.test(f.name));
+        }
+        if (!file) throw new Error(`No ${fmt.toUpperCase()} file found.`);
+        finalUrl = `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(file.name)}`;
+      }
+      const filename = decodeURIComponent(new URL(finalUrl).pathname.split('/').pop() || 'download');
+      show(`Found file: <strong>${html(filename)}</strong><br><a class="buttonlink" href="${html(finalUrl)}" download="${html(filename)}">Download / Open ${fmt.toUpperCase()}</a><p class="muted">For guaranteed forced local download, deploy the Worker and enter its URL above.</p>`, 'good');
+    } catch (err) { show(html(err.message), 'bad'); }
+  });
+})();
+</script>
+</body>
+</html>

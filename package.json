@@ -1,0 +1,10 @@
+{
+  "name": "archive-downloader-pages-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GitHub Pages frontend plus Cloudflare Worker backend for Archive.org PDF/TXT downloads.",
+  "scripts": {
+    "test": "node tests/parser.test.js"
+  },
+  "devDependencies": {}
+}
